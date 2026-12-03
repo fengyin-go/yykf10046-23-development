@@ -10,6 +10,7 @@ from fastapi.responses import StreamingResponse
 
 from app.schemas import ActionPayload, ActionResult, EntryPayload, PageResult
 from app.services import service_for
+from app.services.archive_flow import FlowError
 
 router = APIRouter(prefix="/api", tags=["业务资源"])
 
@@ -57,7 +58,7 @@ def export_entries(
     items, _ = service.list_entries(
         filters=filters, keyword=keyword, status=status, page=1, size=1_000_000)
     output = io.StringIO()
-    output.write("\ufeff")
+    output.write("\ufeff")  # BOM，方便 Excel 直接打开中文 CSV
     writer = csv.writer(output, lineterminator="\n")
     writer.writerow(["id", *service.LIST_FIELDS, "status"])
     for item in items:
@@ -85,7 +86,10 @@ def get_entry(module: str, entry_id: int) -> dict[str, Any]:
 @router.post("/{module}", response_model=ActionResult)
 def create_entry(module: str, payload: EntryPayload) -> ActionResult:
     service = require_service(module)
-    entry, missing = service.create_entry(payload.values)
+    try:
+        entry, missing = service.create_entry(payload.values)
+    except FlowError as exc:
+        return ActionResult(ok=False, message=str(exc))
     if missing:
         return ActionResult(ok=False, message=f"缺少必填字段：{'、'.join(missing)}")
     return ActionResult(ok=True, message=f"{service.ENTITY}已登记", entry=entry)
@@ -94,5 +98,7 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
 def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
+    values = payload.model_dump()
+    values.pop("action", None)
+    entry, message = service.run_action(entry_id, payload.action.strip(), values)
     return ActionResult(ok=entry is not None, message=message, entry=entry)

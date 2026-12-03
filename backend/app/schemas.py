@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Generic, TypeVar
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 T = TypeVar("T")
 
@@ -27,5 +27,9 @@ class EntryPayload(BaseModel):
 
 
 class ActionPayload(BaseModel):
+    # 动作除 action/remark 外还携带复核人员、新解释等流程参数，
+    # 领域服务通过 model_dump() 取得全部字段。
+    model_config = ConfigDict(extra="allow")
+
     action: str
     remark: str | None = None

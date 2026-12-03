@@ -14,6 +14,9 @@ class Store:
     def __init__(self):
         self.path = Path(os.environ.get("WORKBENCH_DB", "runtime/workbench.sqlite3"))
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        # 事务上下文有两种形态：
+        #   ("single", db, module, records)  旧的单模块 edit()
+        #   ("multi", db, snapshots)         跨模块 multi_edit()，snapshots 为 module->rows
         self.active = ContextVar("workbench_transaction", default=None)
         with closing(self.connect()) as db, db:
             db.execute(
@@ -35,13 +38,35 @@ class Store:
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             records = self.read(db, module)
-            token = self.active.set((db, module, records))
+            token = self.active.set(("single", db, module, records))
             try:
-                yield
+                yield records
                 db.execute(
                     "UPDATE modules SET records=? WHERE name=?",
                     (json.dumps(records, ensure_ascii=False), module),
                 )
+            finally:
+                self.active.reset(token)
+
+    @contextmanager
+    def multi_edit(self, modules):
+        """一个写事务内同时持有多个模块的记录快照，提交时一次性写回。
+
+        复核撤回归档联流程要同时改预测依据、复核单、归档联、审计和查看记录，
+        必须在同一事务里完成，避免“撤回已落库、领用资格没更新”的中间态。
+        """
+        names = list(dict.fromkeys(modules))
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            snapshots = {name: self.read(db, name) for name in names}
+            token = self.active.set(("multi", db, snapshots))
+            try:
+                yield snapshots
+                for name, records in snapshots.items():
+                    db.execute(
+                        "UPDATE modules SET records=? WHERE name=?",
+                        (json.dumps(records, ensure_ascii=False), name),
+                    )
             finally:
                 self.active.reset(token)
 
@@ -52,14 +77,28 @@ class Store:
         ).fetchone()
         return json.loads(row[0]) if row else []
 
+    def ensure_module(self, module):
+        """确保新模块在 modules 表中有行（空记录也可以被 UPDATE 写回）。"""
+        with closing(self.connect()) as db, db:
+            db.execute(
+                "INSERT OR IGNORE INTO modules(name, records) VALUES (?, '[]')",
+                (module,),
+            )
+
     def module_names(self):
         return sorted(SEED_ROWS)
 
     def rows(self, module):
         active = self.active.get()
-        if active:
-            db, current, records = active
-            return records if module == current else self.read(db, module)
+        if active is not None:
+            kind = active[0]
+            if kind == "single":
+                _, db, current, records = active
+                return records if module == current else self.read(db, module)
+            _, db, snapshots = active
+            if module in snapshots:
+                return snapshots[module]
+            return self.read(db, module)
         with closing(self.connect()) as db:
             return self.read(db, module)
 

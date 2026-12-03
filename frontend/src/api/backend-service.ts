@@ -38,11 +38,26 @@ export async function runAction(
   key: string,
   id: number,
   action: string,
+  values: Record<string, unknown> = {},
 ): Promise<ActionResult> {
   const response = await request(`/api/${key}/${id}/actions`, {
     method: 'POST',
-    body: JSON.stringify({ action }),
+    body: JSON.stringify({ action, ...values }),
   })
+  return await response.json()
+}
+
+/** 复核撤回归档联工作流的语义化接口返回（宽松结构，界面只取需要的字段）。 */
+export type WorkflowResult = Record<string, any>
+
+export async function workflowPost(path: string, body: Record<string, unknown> = {}): Promise<WorkflowResult> {
+  const response = await request(path, { method: 'POST', body: JSON.stringify(body) })
+  return await response.json()
+}
+
+export async function workflowGet(path: string): Promise<WorkflowResult> {
+  const response = await request(path)
+  if (!response.ok) throw new Error(`接口返回 ${response.status}`)
   return await response.json()
 }
 

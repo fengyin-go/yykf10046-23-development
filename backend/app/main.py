@@ -10,9 +10,10 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
 from app.routers import ROUTERS
+from app.routers import workflow as workflow_router
 from app.store import store
 
-app = FastAPI(title="案例归因台", version="1.0.0")
+app = FastAPI(title="案例归因台", version="1.1.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -33,6 +34,10 @@ def overview() -> dict[str, object]:
     """运营概览：把各业务模块的待处理量汇总成看板卡片。"""
     return store.overview()
 
+
+# 复核撤回归档联的语义化工作流路由必须先于通用 /api/{module} 路由注册，
+# 否则 /api/audit/reopen 这类两段路径会被 {module}/{entry_id} 抢先匹配。
+app.include_router(workflow_router.router)
 
 # 资源路由含 /api/{module}，必须放在 health / overview 之后注册，
 # 否则固定路径会被动态路径抢先匹配。
